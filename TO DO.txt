@@ -1,0 +1,5 @@
+Sorry you have voted before is not showing
+
+I stil need to work on the submit_vote.php page
+
+Also the vote page, the position should be in herirachacy

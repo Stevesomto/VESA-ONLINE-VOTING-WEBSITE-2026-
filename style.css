@@ -1,0 +1,83 @@
+:root { 
+    --primary: #2c3e50; 
+    --accent: #27ae60; 
+    --bg: #f4f7f6; 
+    --main-color: green;
+    --secondary: #27ae60;
+}
+
+
+body { 
+    font-family: 'Segoe UI', sans-serif; 
+    background: var(--bg); 
+    margin: 0; 
+    padding: 20px; 
+}
+
+
+.container { 
+    background: white; 
+    padding: 30px; 
+    border-radius: 12px; 
+    box-shadow: 0 4px 20px rgba(0,0,0,0.1); 
+    width: 100%; 
+    max-width: 500px; 
+    margin: 0 auto; 
+}
+
+input, select { 
+    width: 100%; 
+    padding: 12px; 
+    margin: 8px 0; 
+    border: 1px solid #ddd; 
+    border-radius: 6px; 
+    box-sizing: border-box; 
+}
+
+button { 
+    width: 100%; 
+    padding: 14px; 
+    background: var(--accent); 
+    color: white; 
+    border: none; 
+    border-radius: 6px; 
+    cursor: pointer; 
+    font-size: 16px; 
+    font-weight: bold; 
+}
+
+.candidate-card { 
+    border: 1px solid #eee; 
+    padding: 15px; 
+    margin-bottom: 12px; 
+    border-radius: 10px; 
+    display: flex; 
+    align-items: center; 
+    gap: 15px; 
+}
+
+h1{
+    text-align: center;
+}
+
+
+.candidate-img { 
+    width: 75px; 
+    height: 75px; 
+    border-radius: 50%; 
+    object-fit: cover; 
+}
+
+.msg-red { 
+    color: red; 
+    font-weight: bold; 
+    text-align: center; 
+    border: 1px solid red; 
+    padding: 10px; 
+    margin-bottom: 15px; 
+}
+
+
+@media print { 
+    .no-print { display: none; } 
+}
