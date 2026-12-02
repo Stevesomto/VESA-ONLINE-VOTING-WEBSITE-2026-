@@ -1,0 +1,44 @@
+/* Official results report (print_winnings.php). Designed for A4 "Save as PDF". */
+@page { size: A4; margin: 16mm 14mm; }
+
+* { box-sizing: border-box; }
+body { margin: 0; background: #e8eeeb; color: #000; font-family: 'Times New Roman', Georgia, serif; line-height: 1.5; }
+
+.toolbar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; background: #064e3b; color: #ecfdf5; font: 14px 'Segoe UI', Arial, sans-serif; }
+.tb-btn { display: inline-block; padding: 10px 18px; border-radius: 10px; border: 0; background: #fbbf24; color: #022c22; font: 700 14px 'Segoe UI', Arial, sans-serif; text-decoration: none; cursor: pointer; }
+.tb-btn--ghost { background: rgba(255, 255, 255, .12); color: #fff; }
+
+.sheet { position: relative; max-width: 210mm; margin: 24px auto; padding: 18mm 16mm; background: #fff; box-shadow: 0 10px 40px rgba(0, 0, 0, .15); overflow: hidden; }
+.watermark { position: absolute; top: 40%; left: 50%; transform: translate(-50%, -50%) rotate(-30deg); font: 900 110px Arial, sans-serif; color: rgba(220, 38, 38, .08); letter-spacing: 10px; pointer-events: none; white-space: nowrap; }
+
+.header { text-align: center; border-bottom: 3px double #000; padding-bottom: 12px; margin-bottom: 18px; }
+.header .logo { width: 90px; height: 90px; margin: 0 auto 8px; display: block; object-fit: contain; }
+.header h1 { margin: 0 0 6px; font-size: 24px; letter-spacing: 1px; }
+.header p { margin: 2px 0; }
+.small { font-size: 12px; color: #333; }
+
+h2 { font-size: 16px; margin: 22px 0 8px; text-transform: uppercase; letter-spacing: .5px; border-left: 4px solid #047857; padding-left: 8px; }
+
+.turnout-box { padding: 12px 14px; border: 1px solid #000; background: #f6faf8; font-weight: bold; }
+.turnout-box span { display: block; font-weight: normal; font-size: 13px; margin-top: 2px; }
+
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { border: 1px solid #000; padding: 7px 9px; text-align: left; vertical-align: top; }
+th { background: #eef2f0; }
+.c { text-align: center; }
+tr.group-start td { border-top: 2px solid #000; }
+tr { break-inside: avoid; }
+.status-winner { color: #047857; font-weight: bold; }
+.status-tie { color: #1d4ed8; font-weight: bold; }
+.status-runner { color: #555; font-style: italic; }
+.tie { color: #1d4ed8; font-style: italic; }
+
+.signatures { display: flex; justify-content: space-between; gap: 16px; margin-top: 60px; text-align: center; font-size: 13px; break-inside: avoid; }
+.footer { margin-top: 30px; padding-top: 10px; border-top: 1px solid #999; text-align: center; font-size: 11px; color: #444; }
+.footer p { margin: 3px 0; }
+
+@media print {
+    body { background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .no-print { display: none !important; }
+    .sheet { margin: 0; padding: 0; box-shadow: none; max-width: none; }
+}

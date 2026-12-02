@@ -1,52 +1,79 @@
 <?php
-session_start();
-require 'db_connect.php';
+require __DIR__ . '/includes/bootstrap.php';
 
-if (!isset($_SESSION['user_id']) || !isset($_POST['votes'])) {
-    header("Location: vote.php?err=Please select candidates first");
-    exit;
+$voter = require_voter();
+if (voter_has_voted((int) $voter['id']) || !voting_open()) {
+    redirect('vote.php');
 }
 
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $check = validate_ballot($_POST['vote'] ?? null);
+    if (!$check['ok']) {
+        audit('voter:' . $voter['matric_no'], 'ballot_rejected', 'preview: incomplete or invalid');
+        flash('error', $check['error']);
+        redirect('vote.php');
+    }
+    $_SESSION['ballot_preview'] = $check['ballot'];
+    redirect('preview_vote.php');
+}
 
-$selected_ids = $_POST['votes'];
-$placeholders = implode(',', array_fill(0, count($selected_ids), '?'));
+$ballot = $_SESSION['ballot_preview'] ?? null;
+if (!$ballot) {
+    redirect('vote.php');
+}
+// The ballot may have changed shape (it can't after FREEZE, but never trust stored state).
+$recheck = validate_ballot(ballot_form_values($ballot));
+if (!$recheck['ok']) {
+    unset($_SESSION['ballot_preview']);
+    flash('error', $recheck['error']);
+    redirect('vote.php');
+}
 
-$stmt = $pdo->prepare("SELECT * FROM candidates WHERE id IN ($placeholders)");
-$stmt->execute($selected_ids);
-$choices = $stmt->fetchAll();
+$structure = ballot_structure();
+$values = ballot_form_values($ballot);
+
+page_start('Preview Your Choices', ['active' => 'ballot']);
 ?>
+<div class="page--narrow review-page">
+    <header class="page-hero" data-reveal="up">
+        <span class="eyebrow eyebrow--dark" data-intro><?= icon('eye') ?>Step 2 of 2</span>
+        <h1 data-intro>Preview Your Choices</h1>
+        <p data-intro>Check every position carefully, <?= e($voter['full_name']) ?>. Once you confirm, your vote is final and cannot be changed.</p>
+    </header>
 
-<!DOCTYPE html>
-<html>
-<head>
-    <title>Preview Your Choices</title>
-    <link rel="stylesheet" href="style.css">
-    <link rel="icon" type="image/png" href="favion.jpg">
-</head>
-<body style="background:#f4f7f6; font-family: 'Roboto', sans-serif; padding:50px;">
-    <div style="max-width:600px; margin:auto; background:white; padding:30px; border-radius:15px; box-shadow:0 4px 15px rgba(0,0,0,0.1);">
-        <h2 style="text-align:center;">Preview Your Choices</h2>
-        <hr>
-        <?php foreach ($choices as $c): ?>
-            <div style="display:flex; align-items:center; gap:20px; margin-bottom:15px; padding:10px; border-bottom:1px solid #eee;">
-                <!-- <img src="uploads/<?php echo $c['image']; ?>" style="width:60px; height:60px; border-radius:50%; object-fit:cover;"> -->
+    <div class="review-list" data-reveal-stagger>
+        <?php foreach ($structure as $pid => $entry):
+            $sel = $ballot[$pid];
+            $cand = null;
+            foreach ($entry['candidates'] as $c) {
+                if ((int) $c['id'] === $sel['candidate_id']) {
+                    $cand = $c;
+                }
+            } ?>
+            <div class="review-item <?= $sel['choice'] === 'no' ? 'review-item--no' : '' ?>" data-reveal="up">
+                <?= candidate_avatar($cand) ?>
                 <div>
-                    <strong><?php echo htmlspecialchars($c['name']); ?></strong><br>
-                    <small style="color:#666;"> <b>Position:</b> <?php echo htmlspecialchars($c['position']); ?></small> 
+                    <small><?= e($entry['position']['name']) ?></small>
+                    <strong><?= e($cand['name']) ?></strong>
+                    <div class="muted"><?= e($cand['department']) ?></div>
                 </div>
+                <?php if ($sel['choice'] !== 'select'): ?>
+                    <span class="badge <?= $sel['choice'] === 'yes' ? 'badge--green' : 'badge--red' ?> review-choice"><?= $sel['choice'] === 'yes' ? 'YES' : 'NO' ?></span>
+                <?php endif; ?>
             </div>
         <?php endforeach; ?>
-
-        <form action="submit_vote.php" method="POST">
-            <?php foreach ($selected_ids as $id): ?>
-                <input type="hidden" name="final_votes[]" value="<?php echo $id; ?>">
-            <?php endforeach; ?>
-            
-            <div style="display:flex; gap:10px; margin-top:30px;">
-                <a href="vote.php" style="flex:1; text-align:center; padding:15px; background:#ddd; color:black; text-decoration:none; border-radius:8px;">← Back to Ballot</a>
-                <button type="submit" style="flex:2; padding:15px; background:#27ae60; color:white; border:none; border-radius:8px; font-weight:bold; cursor:pointer;">SUBMIT VOTE</button>
-            </div>
-        </form>
     </div>
-</body>
-</html>
+
+    <form method="POST" action="submit_vote.php" class="review-actions" data-reveal="up"
+          data-confirm="Submit your vote?|This is final. After submitting you cannot change your choices or vote again."
+          data-confirm-ok="Yes, submit my vote" data-loading>
+        <?= csrf_field() ?>
+        <?php foreach ($values as $pid => $value): ?>
+            <input type="hidden" name="vote[<?= (int) $pid ?>]" value="<?= e($value) ?>">
+        <?php endforeach; ?>
+        <input type="hidden" name="preview_token" value="<?= e(ballot_fingerprint($ballot, (int) $voter['id'])) ?>">
+        <a href="vote.php" class="btn btn-ghost btn-lg"><?= icon('arrow-left') ?>Edit</a>
+        <button type="submit" class="btn btn-primary btn-lg"><?= icon('check') ?>Confirm and Submit</button>
+    </form>
+</div>
+<?php page_end(); ?>

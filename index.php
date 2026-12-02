@@ -1,147 +1,108 @@
 <?php
-require 'db_connect.php'; 
-session_start(); 
-$msg = "";
+require __DIR__ . '/includes/bootstrap.php';
 
-// --- 1. LOGIN LOGIC ---
-if (isset($_POST['login'])) {
-    $stmt = $pdo->prepare("SELECT * FROM users WHERE matric_no = ?");
-    $stmt->execute([$_POST['matric']]);
-    $u = $stmt->fetch();
-    if ($u && password_verify($_POST['pass'], $u['password_hash'])) {
-        $_SESSION['user_id'] = $u['id']; 
-        $_SESSION['name'] = $u['full_name'];
-        header("Location: vote.php");
-        exit;
-    } else { 
-        $msg = "<b style='color:red;'>Invalid Matric or Password.</b>"; 
+if (current_voter()) {
+    redirect('vote.php');
+}
+device_hash();
+
+$error = '';
+$matric = '';
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $matric = normalize_matric(post('matric'));
+    $password = (string) ($_POST['pass'] ?? '');
+
+    if ($wait = login_lock_seconds('voter_login', $matric)) {
+        $error = 'Too many failed attempts. Please try again in ' . wait_text($wait) . '.';
+    } elseif (security_count_ip('voter_login', 15) >= RATE_IP_LOGIN_FAIL_15MIN) {
+        $error = 'Too many failed attempts from this network. Please wait 15 minutes and try again.';
+    } else {
+        $stmt = db()->prepare('SELECT * FROM voters WHERE matric_no = ?');
+        $stmt->execute([$matric]);
+        $voter = $stmt->fetch();
+
+        if ($voter && (int) $voter['is_suspended'] === 1) {
+            equalize_login_timing($password);
+            security_event('voter_login', $matric);
+            audit('voter:' . $matric, 'login_failed', 'suspended account');
+            $error = ACCOUNT_SUSPENDED_ERROR;
+        } elseif ($voter && password_verify($password, $voter['password_hash'])) {
+            security_clear('voter_login', $matric);
+            if (password_needs_rehash($voter['password_hash'], password_algo())) {
+                db()->prepare('UPDATE voters SET password_hash = ? WHERE id = ?')->execute([hash_password($password), $voter['id']]);
+            }
+            if (!VOTER_LOGIN_OTP) {
+                voter_login($voter, 'password only (login code switched off)');
+                flash('success', 'Welcome, ' . $voter['full_name'] . '.');
+                redirect('vote.php');
+            } elseif ($blocked = otp_send_blocked($voter['email'], $voter['matric_no'])) {
+                $error = $blocked;
+            } elseif (otp_start('login', $voter['email'], $voter['full_name'], ['voter_id' => (int) $voter['id']], $voter['matric_no'])) {
+                redirect('login_verify.php');
+            } else {
+                $error = 'We could not send your login code by email. Please try again in a moment.';
+            }
+        } else {
+            if (!$voter) {
+                equalize_login_timing($password);
+            }
+            security_event('voter_login', $matric);
+            audit('voter:' . ($matric !== '' ? $matric : 'blank'), 'login_failed');
+            $error = 'Invalid Matric or Password.';
+        }
     }
 }
 
-// --- 2. FETCH RESULT VISIBILITY STATUS ---
-$stmt = $pdo->query("SELECT show_results FROM settings WHERE id = 1");
-$resStatus = $stmt->fetch();
-$areResultsPublic = $resStatus['show_results'] ?? 0;
+page_start('Voters Login', ['active' => 'login', 'notice' => true]);
 ?>
+<div class="auth-shell" data-reveal="zoom">
+    <?php auth_hero(ELECTION_TITLE, 'Your voice. Your VESA.', 'Log in with your matric number to choose the next executive council of the ' . ORG_NAME . '.'); ?>
 
-<!DOCTYPE html>
-<html>
-<head>
-    <title>VESA Voters Login</title>
-    <link rel="stylesheet" href="style.css">
-    <style>
-        .register-ends {
-            text-align: center;
-            color: red;
-        }
+    <section class="auth-panel">
+        <div class="auth-panel-head" data-intro>
+            <span class="eyebrow eyebrow--dark"><?= icon('vote') ?>Voter access</span>
+            <h2>VESA Voters Login</h2>
+            <p>Enter your Matric number and password to login.<?= VOTER_LOGIN_OTP ? ' A code will be sent to your email.' : '' ?></p>
+        </div>
 
-        a {
-            color: #000000;
-            text-decoration: none;
-        }
+        <?= $error ? alert_box('error', e($error)) : '' ?>
 
-        .container {
-            margin: 10% auto 50px;  
-            width: 85%;
-            max-width: 450px; /* Kept it centered and neat */
-            background: #fff;
-            padding: 30px;
-            border-radius: 15px;
-            box-shadow: 0 4px 15px rgba(0,0,0,0.1);
-        }
+        <form method="POST" class="form-grid" data-loading autocomplete="on">
+            <?= csrf_field() ?>
+            <div class="field" data-intro>
+                <label for="matric">Matric No</label>
+                <div class="field-wrap">
+                    <span class="field-icon"><?= icon('user') ?></span>
+                    <input id="matric" name="matric" placeholder="e.g. 2024/123456" value="<?= e($matric) ?>" required maxlength="20" autocomplete="username">
+                </div>
+            </div>
+            <div class="field" data-intro>
+                <label for="f_pass">Password</label>
+                <?= password_input('pass', 'Enter Password', 'current-password') ?>
+            </div>
+            <div class="form-row-end" data-intro><a href="forgot_password.php">Forgot Password?</a></div>
+            <button type="submit" class="btn btn-primary btn-lg btn-block" data-intro>Login <?= icon('arrow-right') ?></button>
+        </form>
 
-        input {
-            width: 100%;
-            padding: 12px;
-            margin: 10px 0;
-            border: 1px solid #ddd;
-            border-radius: 8px;
-            box-sizing: border-box;
-        }
+        <div class="divider" data-intro>or</div>
 
-        button {
-            width: 100%;
-            padding: 12px;
-            border: none;
-            border-radius: 8px;
-            font-weight: bold;
-            cursor: pointer;
-            transition: 0.3s;
-            margin-top: 10px;
-        }
+        <div class="stack-sm" data-intro>
+            <?php if (counts_visible_to(null)): ?>
+                <a class="btn btn-gold btn-block" href="view_results.php"><?= icon('award') ?>View Live Vote Counts</a>
+            <?php else: ?>
+                <button type="button" class="btn btn-ghost btn-block" disabled><?= icon('clock') ?>View Result (Not Ready)</button>
+                <p class="hint text-center">The election results are not yet ready. Please check back later!</p>
+            <?php endif; ?>
+            <?php if (phase_index(phase()) >= phase_index('FREEZE')): ?>
+                <a class="btn btn-ghost btn-block" href="verification.php"><?= icon('list') ?>Check the Verification List</a>
+            <?php endif; ?>
+        </div>
 
-        .login-btn {
-            background: #27ae60;
-            color: white;
-        }
-
-        .result-btn {
-            background: #3498db;
-            color: white;
-        }
-
-        .result-btn-disabled {
-            background: #95a5a6;
-            color: white;
-            cursor: not-allowed;
-        }
-    </style>
-</head>
-
-<body>
-<div class="container">
-    <h1 style="text-align:center;">VESA Voters Login</h1>
-    <p style="text-align:center;"><?php echo $msg; ?></p>
-    <p class="register-ends">Enter your Matric number and password to login</p>
-
-    <form method="POST">
-        <input name="matric" placeholder="Matric No" required>
-        <div style="position: relative; width: 100%;">
-    <input type="password" name="pass" id="password_input" placeholder="Enter Password" required 
-           style="width: 100%; padding-right: 40px;">
-    
-    <span id="togglePassword" style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); cursor: pointer; font-size: 18px;">
-        👁️
-    </span>
+        <div class="auth-links" data-intro>
+            <span>New voter? <a href="register.php">Register</a></span>
+            <span><a href="forgot_password.php">Forgot Password?</a></span>
+        </div>
+    </section>
 </div>
-        <button name="login" class="login-btn">Login</button>
-    </form>
-
-    <div style="margin-top: 15px;">
-        <?php if ($areResultsPublic): ?>
-            <a href="view_results.php">
-                <button type="button" class="result-btn">View Election Results</button>
-            </a>
-        <?php else: ?>
-            <button type="button" class="result-btn-disabled" onclick="alert('The election results are not yet ready. Please check back later!')">
-                View Result (Not Ready)
-            </button>
-        <?php endif; ?>
-    </div>
-
-    <center><br>
-        <a href="register.php">Register</a> | 
-        <a href="forgot_password.php">Forgot Password?</a> 
-    </center>
-</div>
-
-<footer>
-    <?php include 'footer.php' ?>
-</footer>
-
-
-<script>
-    const togglePassword = document.querySelector('#togglePassword');
-    const password = document.querySelector('#password_input');
-
-    togglePassword.addEventListener('click', function (e) {
-        // toggle the type attribute
-        const type = password.getAttribute('type') === 'password' ? 'text' : 'password';
-        password.setAttribute('type', type);
-        
-        // toggle the eye icon (Optional: change the emoji)
-        this.textContent = type === 'password' ? '👁️' : '🙈';
-    });
-</script>
-</body>
-</html>
+<?php page_end(); ?>

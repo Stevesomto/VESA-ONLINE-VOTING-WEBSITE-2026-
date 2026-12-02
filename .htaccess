@@ -1,0 +1,30 @@
+Options -Indexes
+DirectoryIndex index.php
+ServerSignature Off
+
+<IfModule mod_headers.c>
+    Header always unset X-Powered-By
+    Header unset X-Powered-By
+</IfModule>
+
+# Never serve secrets, source, database dumps, docs, backups or git data directly.
+<FilesMatch "^\.(env|git|htaccess|htpasswd)|\.(env|sql|md|txt|zip|tar|gz|bak|log|ini|json|lock|dist|sample|example|tsv|csv)$">
+    Require all denied
+</FilesMatch>
+
+RedirectMatch 404 /\.git
+RedirectMatch 404 /(includes|lib|storage|database|scripts|tests|docs)(/|$)
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # HTTPS redirect (the app also redirects when FORCE_HTTPS=1).
+    RewriteCond %{HTTPS} !=on
+    RewriteCond %{HTTP:X-Forwarded-Proto} !=https
+    RewriteCond %{HTTP_HOST} !^(localhost|127\.0\.0\.1)(:\d+)?$ [NC]
+    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+
+    # Committee console under a secret folder name (ADMIN_PATH in the env file).
+    # The PHP side checks the folder name; any other name gets a 404.
+    RewriteRule ^([a-z0-9-]{8,64})/((?:admin(?:_[a-z]+)?|setup|print_winnings|logout)\.php)$ $2 [L,QSA]
+</IfModule>

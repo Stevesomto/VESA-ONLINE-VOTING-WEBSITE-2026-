@@ -1,563 +1,318 @@
 <?php
-session_start();
-require 'db_connect.php';
+require __DIR__ . '/includes/bootstrap.php';
 
+if ((int) db()->query('SELECT COUNT(*) FROM admins')->fetchColumn() === 0) {
+    redirect('setup.php');
+}
 
-if (isset($_POST['admin_login'])) {
-    $user = trim($_POST['user']);
-    $pass = trim($_POST['pass']);
-    
-    // 1. Find the admin by the NEW username
-    $stmt = $pdo->prepare("SELECT * FROM admins WHERE username = ?");
-    $stmt->execute([$user]);
-    $admin = $stmt->fetch(PDO::FETCH_ASSOC);
-
-    // 2. Verify the password and ensure the bypass is GONE
-    if ($admin && password_verify($pass, $admin['password_hash'])) {
-        $_SESSION['aid'] = $admin['id'];
-        $_SESSION['aname'] = $admin['username'];
-        $_SESSION['arole'] = $admin['role']; 
-        header("Location: admin.php");
-        exit;
+/* --- Login: password, then an email code --- */
+if (!current_admin()) {
+    $error = '';
+    $username = '';
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        $username = strtolower(post('user'));
+        $password = (string) ($_POST['pass'] ?? '');
+        if ($wait = login_lock_seconds('admin_login', $username)) {
+            $error = 'Too many failed attempts. Admin login is locked for ' . wait_text($wait) . '.';
+        } elseif (security_count_ip('admin_login', 15) >= RATE_IP_ADMIN_FAIL_15MIN) {
+            $error = 'Too many failed attempts from this network. Please wait 15 minutes.';
     } else {
-        // If it fails, we show this error
-        $error = "Incorrect Username or Password";
+            $stmt = db()->prepare('SELECT * FROM admins WHERE username = ?');
+            $stmt->execute([$username]);
+            $admin = $stmt->fetch();
+            if ($admin && password_verify($password, $admin['password_hash'])) {
+                security_clear('admin_login', $username);
+                if (password_needs_rehash($admin['password_hash'], password_algo())) {
+                    db()->prepare('UPDATE admins SET password_hash = ? WHERE id = ?')->execute([hash_password($password), $admin['id']]);
+                }
+                if (!admin_needs_otp($admin)) {
+                    // View-only committee member whose email code the admin switched off.
+                    admin_login($admin);
+                    redirect('admin.php');
+                }
+                if ($blocked = otp_send_blocked($admin['email'])) {
+                    $error = $blocked;
+                } elseif (otp_start('admin_login', $admin['email'], $admin['username'], ['admin_id' => (int) $admin['id']])) {
+                    redirect('admin_verify.php');
+                } else {
+                    $error = 'Could not send the sign-in code email. Check the mail settings in the .env file.';
+                }
+            } else {
+                if (!$admin) {
+                    equalize_login_timing($password);
+                }
+                security_event('admin_login', $username);
+                audit('admin:' . $username, 'admin_login_failed');
+                $error = 'Incorrect Username or Password';
+            }
+        }
     }
-}
 
-    // This version ignores the password and just checks the username
-    // if ($admin && $user === 'vesa_head') {
-    //     $_SESSION['aid'] = $admin['id'];
-    //     $_SESSION['aname'] = $admin['username'];
-    //     $_SESSION['arole'] = $admin['role']; 
-    //     header("Location: admin.php");
-    //     exit;
-    // } else {
-    //     $error = "User not found in database.";
-    // }
-
-
-// --- 2. LOGOUT LOGIC ---
-if (isset($_GET['logout'])) {
-    session_destroy();
-    header("Location: admin.php");
-    exit;
-}
-
-// --- 3. SECURITY GATE ---
-if (!isset($_SESSION['aid'])) {
-?>
-<!DOCTYPE html>
-<html>
-<head>
-    <title>VESA Admin Login</title>
-    <link rel="icon" type="image/png" href="favion.jpg">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <style>
-        body { 
-            background:#f4f7f6; 
-            font-family: 'Segoe UI', Arial, sans-serif; 
-            display:flex; 
-            justify-content:center; 
-            align-items:center; 
-            height:100vh; 
-            margin:0; 
-        }
-
-        .login-box { 
-            width:90%; 
-            max-width:400px; 
-            background:white; 
-            padding:40px; 
-            border-radius:15px; 
-            box-shadow: 0px 10px 25px rgba(0,0,0,0.1); 
-        }
-
-        input { 
-            width:100%; 
-            padding:15px; 
-            margin:10px 0; 
-            border:1px solid #ddd; 
-            border-radius:8px; 
-            box-sizing:border-box; 
-        }
-
-        button { 
-            width:100%; 
-            padding:15px; 
-            background:#27ae60; 
-            color:white; 
-            border:none; 
-            border-radius:8px; 
-            cursor:pointer; 
-            font-weight:bold; 
-            font-size:16px; 
-        }
-
-        .voter-link { 
-            text-align: center; 
-            margin-top: 20px; 
-            display: block; 
-            color: #7f8c8d; 
-            text-decoration: none; 
-        }
-    </style>
-</head>
-<body>
-    <div class="login-box">
-        <h2 style="text-align:center; color:#2c3e50; margin-top:0;">VESA Admin</h2>
-        <p style="text-align: center; color: #666;">For Admins Only</p>
-        <?php if(isset($error)) echo "<p style='color:red; text-align:center;'>$error</p>"; ?>
-        <form method="POST">
-            <input name="user" placeholder="Username" required>
-            <input type="password" name="pass" placeholder="Password" required>
-            <button name="admin_login">Login to Dashboard</button>
+    page_start('Admin Login', ['nav' => false]);
+    ?>
+    <div class="admin-login" data-reveal="zoom">
+        <div class="admin-login-card">
+            <a class="brand" href="<?= e(public_url('index.php')) ?>"><?= brand_mark() ?><span class="brand-text"><strong><?= e(ORG_SHORT) ?></strong> Admin<small>2026</small></span></a>
+            <div class="auth-panel-head" data-intro>
+                <h2>VESA Admin</h2>
+                <p>For the electoral committee only. Every sign-in is recorded in the audit log.</p>
+            </div>
+            <?= $error ? alert_box('error', e($error)) : '' ?>
+            <form method="POST" class="form-grid" data-loading>
+                <?= csrf_field() ?>
+                <div class="field" data-intro>
+                    <label for="user">Username</label>
+                    <div class="field-wrap"><span class="field-icon"><?= icon('user') ?></span>
+                        <input id="user" name="user" value="<?= e($username) ?>" placeholder="Username" required maxlength="50" autocomplete="username"></div>
+                </div>
+                <div class="field" data-intro>
+                    <label for="f_pass">Password</label>
+                    <?= password_input('pass', 'Password', 'current-password') ?>
+                </div>
+                <button type="submit" class="btn btn-primary btn-lg btn-block" data-intro><?= icon('lock') ?>Login to Dashboard</button>
         </form>
-        <a href="index.php" class="voter-link">← Back to Voter Login</a>
+            <a href="<?= e(public_url('index.php')) ?>" class="auth-links"><?= icon('arrow-left') ?> Back to Voter Login</a>
+        </div>
     </div>
-</body>
-</html>
-<?php exit; } ?>
-
 <?php
-// --- 4. SUPER ADMIN PROTECTED ACTIONS ---
-if ($_SESSION['arole'] == 'super') {
-    if (isset($_GET['delete'])) {
-        $stmt = $pdo->prepare("DELETE FROM candidates WHERE id = ?");
-        $stmt->execute([$_GET['delete']]);
-        header("Location: admin.php?msg=Candidate removed.");
+    page_end();
         exit;
     }
-    if (isset($_POST['update_dates'])) {
-        // strtotime cleans up the 'T' and ensures MySQL can read it
-        $clean_start = date('Y-m-d H:i:s', strtotime($_POST['start_date']));
-        $clean_end = date('Y-m-d H:i:s', strtotime($_POST['end_date']));
-    
-        $stmt = $pdo->prepare("UPDATE settings SET reg_start = ?, reg_end = ? WHERE id = 1");
-        $stmt->execute([$clean_start, $clean_end]);
-        
-        header("Location: admin.php?msg=Registration dates updated and formatted.");
-        exit;
-    }
-}
 
-// --- 5. FETCH STATISTICS & SECURITY LOGS ---
-$total_eligible = $pdo->query("SELECT COUNT(*) FROM eligible_students")->fetchColumn();
-$total_registered = $pdo->query("SELECT COUNT(*) FROM users")->fetchColumn();
-$total_voted = $pdo->query("SELECT COUNT(*) FROM users WHERE voted = 1")->fetchColumn();
-$not_voted = $total_registered - $total_voted;
+/* --- Dashboard --- */
+$admin = current_admin();
+$s = state();
+$t = turnout();
+$canSetup = admin_can($admin, 'setup');
 
-$settings = $pdo->query("SELECT * FROM settings WHERE id=1")->fetch();
+$sharedDevices = db()->prepare('SELECT device_hash, COUNT(*) AS users, MAX(ip_address) AS ip FROM vote_receipts WHERE election_id = ? GROUP BY device_hash HAVING users > 1 ORDER BY users DESC LIMIT 20');
+$sharedDevices->execute([election_id()]);
+$sharedDevices = $sharedDevices->fetchAll();
+$sharedNetworks = db()->prepare('SELECT ip_address, user_agent, COUNT(*) AS users FROM vote_receipts WHERE election_id = ? GROUP BY ip_address, user_agent HAVING users > 2 ORDER BY users DESC LIMIT 20');
+$sharedNetworks->execute([election_id()]);
+$sharedNetworks = $sharedNetworks->fetchAll();
+$suspended = (int) db()->query('SELECT COUNT(*) FROM voters WHERE is_suspended = 1')->fetchColumn();
+$stmt = db()->prepare("SELECT COUNT(*) FROM security_events WHERE scope IN ('voter_login','admin_login','otp_fail') AND created_at > ?");
+$stmt->execute([gmdate('Y-m-d H:i:s', time() - 86400)]);
+$failures24h = (int) $stmt->fetchColumn();
+$pendingApprovals = (int) db()->query("SELECT COUNT(*) FROM approval_requests WHERE status = 'pending'")->fetchColumn();
+$recent = db()->query('SELECT * FROM audit_log ORDER BY id DESC LIMIT 8')->fetchAll();
+$suspiciousRegs = suspicious_registrations(db(), election_id());
+$flagged = $canSetup ? flagged_registrations(db()) : [];
+$flaggedWhy = array_count_values(array_column($flagged, 'why'));
+$bulkSuspended = $canSetup ? bulk_suspended_voters(db()) : [];
+$chain = verify_audit_chain(db('report'));
+$recon = reconcile_votes(db('report'), election_id());
+$showReminder = $canSetup && in_array($s['phase'], ['VOTING', 'CLOSED'], true);
+$reminderSent = $showReminder ? reminder_sent_entry() : null;
+$reminderPending = $showReminder ? reminder_pending_count() : 0;
 
-/* --- POSITION HIERARCHY LOGIC --- */
-$hierarchy = "'President', 'Vice President', 'Secretary General', 'Assistant Secretary General', 'Financial Secretary', 'Treasurer', 'Director of Welfare', 'Director of Socials (DOS)', 'Director of Games (DOG)', 'Public Relation Officer (PRO)'";
-
-// Update your candidates fetch query to use this order
-$candidates = $pdo->query("SELECT * FROM candidates ORDER BY FIELD(position, $hierarchy), name ASC")->fetchAll();
-
-// Security Query: Find devices used by more than 1 account
-$suspicious = $pdo->query("SELECT device_id, ip_address, COUNT(DISTINCT user_id) as user_count 
-                          FROM vote_log 
-                          GROUP BY device_id 
-                          HAVING user_count > 1")->fetchAll();
+admin_start('Dashboard', 'dashboard');
 ?>
-
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <title>VESA Admin Dashboard</title>
-    <link rel="icon" type="image/png" href="favion.jpg">
-    <style>
-        :root { 
-            --primary: #27ae60; 
-            --dark: #2c3e50; 
-            --bg: #f0f2f5; 
-            --danger: #e74c3c; 
-            --blue: #3498db; 
-        }
-        body { 
-            background: var(--bg); 
-            font-family: 'Segoe UI', Arial, sans-serif; 
-            margin: 0; 
-            padding: 20px; 
-        }
-
-        .main-container { 
-            max-width: 1200px; 
-            margin: 0 auto; 
-        }
-        
-        .header { 
-            display:flex; 
-            justify-content:space-between; 
-            align-items:center; 
-            background: white; 
-            padding: 20px 30px; 
-            border-radius: 15px; 
-            box-shadow: 0 4px 10px rgba(0,0,0,0.05); 
-            margin-bottom: 25px; 
-        }
-
-        .role-badge { 
-            padding: 5px 15px; 
-            border-radius: 20px; 
-            font-size: 12px; 
-            font-weight: bold; 
-            color: white; 
-            text-transform: uppercase; 
-        }
-
-        .super { 
-            background: #f1c40f; 
-            color: #000; 
-        }
-
-        .editor { 
-            background: #95a5a6; 
-        }
-
-        .stats-grid { 
-            display: grid; 
-            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); 
-            gap: 20px; 
-            margin-bottom: 25px; 
-        }
-
-        .stat-card { 
-            background: white; 
-            padding: 25px; 
-            border-radius: 15px; 
-            box-shadow: 0 4px 10px rgba(0,0,0,0.05); 
-            border-bottom: 4px solid var(--primary); 
-        }
-
-        .stat-card h3 { 
-            margin: 0; 
-            color: #7f8c8d; 
-            font-size: 14px; 
-            text-transform: uppercase; 
-        }
-
-        .stat-card p { 
-            margin: 10px 0 0; 
-            font-size: 28px; 
-            font-weight: bold; 
-            color: var(--dark); 
-        }
-
-        .dashboard-grid {
-            display: grid; 
-            grid-template-columns: 2fr 1.2fr; 
-            gap: 25px; 
-        }
-
-        @media (max-width: 900px) { 
-            .dashboard-grid { grid-template-columns: 1fr; 
-            } 
-        }
-
-        .card { 
-            background: white; 
-            padding: 25px; 
-            border-radius: 15px; 
-            box-shadow: 0 4px 10px rgba(0,0,0,0.05); 
-            margin-bottom: 25px; 
-        }
-
-        .card h2 { 
-            margin-top: 0; 
-            font-size: 18px; 
-            color: var(--dark); 
-            border-bottom: 1px solid #eee; 
-            padding-bottom: 10px; 
-            margin-bottom: 20px; 
-        }
-        
-        table { 
-            width: 100%; 
-            border-collapse: collapse; 
-        }
-
-        th { 
-            text-align: left; 
-            padding: 12px; 
-            color: #7f8c8d; 
-            font-size: 13px; 
-            border-bottom: 2px solid #eee; 
-        }
-
-        td { 
-            padding: 15px 12px; 
-            border-bottom: 1px solid #eee; 
-            font-size: 14px; 
-        }
-        
-        input, select { 
-            padding: 12px; 
-            border: 1px solid #ddd; 
-            border-radius: 8px; 
-            width: 100%; 
-            box-sizing: border-box; 
-            margin-bottom: 15px; 
-            font-size: 14px; 
-            background: #fff; 
-        }
-
-        .btn { 
-            padding: 12px 20px;
-            border: none; 
-            border-radius: 8px; 
-            cursor: pointer; 
-            font-weight: bold; 
-            transition: 0.3s; 
-            text-decoration: none; 
-            display: inline-block; 
-            text-align: center; 
-        }
-
-        .btn-green { 
-            background: var(--primary); 
-            color: white; width: 100%; 
-        }
-
-        .btn-blue { 
-            background: var(--blue); 
-            color: white; 
-        }
-
-        .btn-red { 
-            background: var(--danger); 
-            color: white; 
-            font-size: 12px; 
-            padding: 5px 10px; 
-        }
-
-        .btn-logout { 
-            background: #34495e; 
-            color: white; 
-        }
-
-        @media print {
-            .btn, .header, .card form, .right-col .card:not(:last-child), .btn-red { display: none !important; }
-            body { 
-                padding: 0; 
-                background: white; 
-            }
-            .card { 
-                box-shadow: none; 
-                border: 1px solid #eee; 
-            }
-        }
-    </style>
-</head>
-<body>
-
-<div class="main-container">
-    <div class="header">
+<section class="panel panel--highlight" data-reveal="up">
+    <div class="counts-toggle">
         <div>
-            <h1 style="margin:0; font-size: 24px; color: var(--dark);">VESA Admin Console</h1>
-            <span class="role-badge <?php echo $_SESSION['arole']; ?>">
-                <?php echo $_SESSION['aname']; ?> (<?php echo $_SESSION['arole']; ?>)
-            </span>
+            <h2><?= icon('chart') ?>Show vote counts to voters</h2>
+            <p>When ON, voters see every contestant's votes as <b>number (percentage)</b>, e.g. <b><?= e(format_count(123, 45.6)) ?></b>, refreshed every <?= COUNTS_SNAPSHOT_SECONDS ?> seconds once at least <?= COUNTS_MIN_BALLOTS ?> ballots exist.
+                <?= COUNTS_VISIBILITY === 'public' ? 'Visible to everyone, including students who have not voted yet.' : 'Visible only to voters who have already voted.' ?></p>
         </div>
-        <a href="?logout=1" class="btn btn-logout">Logout System</a>
-    </div>
-
-    <?php if(isset($_GET['msg'])): ?>
-        <div style="background:#d4edda; color:#155724; padding:15px; border-radius:10px; margin-bottom:25px; border: 1px solid #c3e6cb;">
-            <b>Notice:</b> <?php echo htmlspecialchars($_GET['msg']); ?>
-        </div>
+        <?php if ($canSetup): ?>
+            <form method="POST" action="admin_settings.php" data-loading
+                  <?= $s['counts_visible'] ? 'data-confirm="Hide vote counts?|Voters will no longer see the counts."' : 'data-confirm="Show vote counts?|Voters will be able to see live counts and percentages."' ?>>
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="toggle_counts">
+                <input type="hidden" name="return" value="admin.php">
+                <button type="submit" class="switch <?= $s['counts_visible'] ? 'is-on' : '' ?>" aria-pressed="<?= $s['counts_visible'] ? 'true' : 'false' ?>">
+                    <span class="switch-track"><span class="switch-thumb"></span></span>
+                    <span class="switch-label"><?= $s['counts_visible'] ? 'ON · voters can see counts' : 'OFF · counts hidden' ?></span>
+                </button>
+            </form>
+        <?php else: ?>
+            <span class="badge <?= $s['counts_visible'] ? 'badge--green' : '' ?>"><?= $s['counts_visible'] ? 'Voters can see counts' : 'Counts hidden from voters' ?></span>
     <?php endif; ?>
-
-    <div class="stats-grid">
-        <div class="stat-card"><h3>Eligible Students</h3><p><?php echo number_format($total_eligible); ?></p></div>
-        <div class="stat-card"><h3>Registered Voters</h3><p><?php echo number_format($total_registered); ?></p></div>
-        <div class="stat-card"><h3>Total Votes Cast</h3><p style="color: var(--primary);"><?php echo number_format($total_voted); ?></p></div>
-        <div class="stat-card"><h3>Yet to Vote</h3><p style="color: #e67e22;"><?php echo number_format($not_voted); ?></p></div>
     </div>
+</section>
 
-
-    
-
-    <div class="dashboard-grid">
-        <div class="left-col">
-            
-            <?php if($_SESSION['arole'] == 'super'): ?>
-            <div class="card">
-                <h2>Add New Candidate</h2>
-                <form method="POST" action="process_candidate.php" enctype="multipart/form-data">
-                    <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 15px;">
-                        <input name="name" placeholder="Full Name" required>
-                        
-                        <select name="position" required>
-                            <option value="" disabled selected>Select Position</option>
-                            <option value="President">President</option>
-                            <option value="Vice President">Vice President</option>
-                            <option value="Secretary General">Secretary General</option>
-                            <option value="Assistant Secretary General">Assistant Secretary General</option>
-                            <option value="Financial Secretary">Financial Secretary</option>
-                            <option value="Treasurer">Treasurer</option>
-                            <option value="Director of Welfare">Director of Welfare</option>
-                            <option value="Director of Socials (DOS)">Director of Socials (DOS)</option>
-                            <option value="Director of Games (DOG)">Director of Games (DOG) </option>
-                            <option value="Public Relation Officer (PRO)">Public Relation Officer (PRO)</option>
-                        </select>
+<div class="stats-grid" data-reveal-stagger>
+    <div class="stat-card" data-reveal="up"><?= icon('list') ?><h3>Students on Roll</h3><p data-count="<?= $t['eligible'] ?>">0</p><small>Approved class list</small></div>
+    <div class="stat-card stat-card--blue" data-reveal="up"><?= icon('users') ?><h3>Registered Voters</h3><p data-count="<?= $t['registered'] ?>">0</p><small>Email verified accounts</small></div>
+    <div class="stat-card stat-card--gold" data-reveal="up"><?= icon('vote') ?><h3>Votes Cast</h3><p data-count="<?= $t['voted'] ?>">0</p><small><?= $t['percent'] ?>% turnout</small></div>
+    <div class="stat-card stat-card--red" data-reveal="up"><?= icon('clock') ?><h3>Yet to Vote</h3><p data-count="<?= max(0, $t['registered'] - $t['voted']) ?>">0</p><small><?= $suspended ?> suspended account<?= $suspended === 1 ? '' : 's' ?></small></div>
                     </div>
 
-                    <select name="department" required>
-                        <option value="" disabled selected>Select Department</option>
-                        <option value="Agric Education">Agric Education</option>
-                        <option value="Business Education">Business Education</option>
-                        <option value="Computer and Robotics Education">Computer and Robotics Education</option>
-                        <option value="Home Economics and Hospitality Management Education">Home Economics and Hospitality Management Education</option>
-                        <option value="Industrial and Technical Education">Industrial and Technical Education</option>
-                    </select>
-
-                    <label style="font-size:11px; color:#666;">Candidate Image:</label>
-                    <input type="file" name="image" accept="image/*" required>
-                    <button type="submit" class="btn btn-green">Save Candidate</button>
-                </form>
-            </div>
+<?php if ($showReminder): ?>
+<section class="panel" data-reveal="up">
+    <div class="counts-toggle">
+        <div>
+            <h2><?= icon('mail') ?>Reminder Email: Voting Closes Soon</h2>
+            <?php if ($reminderSent): ?>
+                <p><span class="badge badge--green">Sent</span> <?= e(fmt_dt(substr($reminderSent['created_at'], 0, 19), 'j M, g:i A')) ?> by <?= e(substr($reminderSent['actor'], 6)) ?> · <?= e(preg_replace('/^round \d+: /', '', $reminderSent['details'])) ?>. It can only be sent once per election.</p>
+            <?php elseif (!voting_open()): ?>
+                <p>Available only while voting is open. The reminder was not sent for this election.</p>
+            <?php else: ?>
+                <p><b><?= $reminderPending ?></b> registered student<?= $reminderPending === 1 ? ' has' : 's have' ?> not voted yet. One email goes to each of them (up to <?= REMINDER_MAX_EMAILS ?>, earliest registered first, because the free email plan allows 300 a day).
+                    Best time: about <b>1 hour before voting closes</b><?= $s['voting_end'] ? ' (' . e(fmt_dt(gmdate('Y-m-d H:i:s', utc_ts($s['voting_end']) - 3600), 'g:i A')) . ')' : '' ?>. It can only be sent <b>once</b>.</p>
             <?php endif; ?>
+        </div>
+        <?php if (!$reminderSent && voting_open()): ?>
+            <form method="POST" action="admin_settings.php" data-loading
+                  data-confirm="Send the reminder now?|<?= min($reminderPending, REMINDER_MAX_EMAILS) ?> students who registered but have not voted will get one email. This can only be done once.">
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="send_reminder">
+                <input type="hidden" name="return" value="admin.php">
+                <button type="submit" class="btn btn-primary" <?= $reminderPending ? '' : 'disabled' ?>><?= icon('mail') ?>Send reminder now</button>
+            </form>
+        <?php endif; ?>
+    </div>
+</section>
+<?php endif; ?>
 
-            <div class="card">
-                <h2>Live Standings (Sorted by Hierarchy)</h2>
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Candidate Details</th>
-                            <th>Position</th>
-                            <th>Actual Votes</th>
-                            <?php if($_SESSION['arole']=='super') echo "<th>Action</th>"; ?>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <?php foreach($candidates as $c): ?>
-                        <tr>
-                            <td>
-                                <strong><?php echo htmlspecialchars($c['name']); ?></strong><br>
-                                <small style="color:#888;"><?php echo htmlspecialchars($c['department']); ?></small>
-                            </td>
-                            <td><?php echo htmlspecialchars($c['position']); ?></td>
-                            <td><b style="font-size: 18px; color: var(--primary);"><?php echo $c['vote_count']; ?></b></td>
-                            <?php if($_SESSION['arole'] == 'super'): ?>
-                                <td><a href="?delete=<?php echo $c['id']; ?>" class="btn btn-red" onclick="return confirm('Delete this candidate?')">Remove</a></td>
-                            <?php endif; ?>
-                        </tr>
-                        <?php endforeach; ?>
-                    </tbody>
-                </table>
+<div class="grid-2">
+    <div class="stack">
+        <section class="panel" data-reveal="up">
+            <div class="panel-head">
+                <div><h2><?= icon('chart') ?>Live Standings (Sorted by Hierarchy)</h2><p>The same snapshot voters see, straight from the ballots table.</p></div>
+                <a class="btn btn-ghost btn-sm" href="print_winnings.php" target="_blank"><?= icon('printer') ?>Official Winnings PDF</a>
             </div>
+            <?php if (!ballot_structure()): ?>
+                <div class="empty"><?= icon('users') ?><p>No candidates yet. <a href="admin_candidates.php">Add candidates</a>.</p></div>
+            <?php elseif (phase_index($s['phase']) < phase_index('VOTING')): ?>
+                <div class="empty"><?= icon('clock') ?><p>Counts appear here once voting starts.</p></div>
+            <?php else: ?>
+                <?php render_results(false); ?>
+            <?php endif; ?>
+        </section>
 
-            <div class="card" style="border-top: 4px solid var(--danger);">
-                <h2 style="color:var(--danger);">Security: Suspicious Device Activity</h2>
-                <table>
-                    <thead><tr><th>Device Signature</th><th>IP Address</th><th>Users</th></tr></thead>
+        <section class="panel panel--danger" data-reveal="up">
+            <div class="panel-head">
+                <div><h2><?= icon('fingerprint') ?>Security: Suspicious Device Activity</h2><p><?= $suspended ?> suspended · <?= $failures24h ?> failed logins or wrong codes in the last 24 hours</p></div>
+                <a class="btn btn-ghost btn-sm" href="admin_voters.php?f=suspended">Review suspended</a>
+            </div>
+            <?php if (!$sharedDevices && !$sharedNetworks): ?>
+                <div class="empty"><?= icon('shield') ?><p>No fraudulent attempts detected.</p></div>
+            <?php else: ?>
+                <div class="table-wrap"><table class="table">
+                    <thead><tr><th>Signal</th><th>Device / Network</th><th>Accounts</th></tr></thead>
                     <tbody>
-                        <?php if(empty($suspicious)): ?>
-                            <tr><td colspan="3" style="text-align:center; color:#888;">No fraudulent attempts detected.</td></tr>
-                        <?php else: ?>
-                            <?php foreach($suspicious as $row): ?>
-                            <tr style="background:#fffafa;">
-                                <td style="font-family:monospace; font-size:11px;"><?php echo $row['device_id']; ?></td>
-                                <td><?php echo $row['ip_address']; ?></td>
-                                <td style="color:var(--danger); font-weight:bold;"><?php echo $row['user_count']; ?> Users</td>
-                            </tr>
+                    <?php foreach ($sharedDevices as $row): ?>
+                        <tr><td><span class="badge badge--red">Same device</span></td><td class="mono"><?= e(substr($row['device_hash'], 0, 16)) ?>… · <?= e($row['ip']) ?></td><td class="num"><?= $row['users'] ?></td></tr>
+                    <?php endforeach; ?>
+                    <?php foreach ($sharedNetworks as $row): ?>
+                        <tr><td><span class="badge badge--amber">Same network + browser</span></td><td class="mono"><?= e($row['ip_address']) ?> · <?= e(mb_strimwidth((string) $row['user_agent'], 0, 60, '…')) ?></td><td class="num"><?= $row['users'] ?></td></tr>
                             <?php endforeach; ?>
-                        <?php endif; ?>
                     </tbody>
-                </table>
-            </div>
-        </div>
+                </table></div>
+                <p class="hint">"Same network + browser" can be innocent on campus Wi-Fi.</p>
+            <?php endif; ?>
+        </section>
 
-        <div class="right-col">
-            <?php if($_SESSION['arole'] == 'super'): ?>
-            <div class="card" style="border-top: 4px solid #8e44ad;">
-                <h2>Election Registration Schedule</h2>
-                <form method="POST">
-                    <label style="font-size:11px; font-weight:bold;">Start Date/Time:</label>
-                    <input type="datetime-local" name="start_date" value="<?php echo date('Y-m-d\TH:i', strtotime($settings['reg_start'])); ?>" required>
-                    <label style="font-size:11px; font-weight:bold;">End Date/Time:</label>
-                    <input type="datetime-local" name="end_date" value="<?php echo date('Y-m-d\TH:i', strtotime($settings['reg_end'])); ?>" required>
-                    <button name="update_dates" class="btn" style="background:#8e44ad; color:white; width:100%;">Update Schedule</button>
+        <section class="panel" data-reveal="up">
+            <div class="panel-head">
+                <div><h2><?= icon('alert') ?>Suspicious Registrations</h2><p>Several accounts registered on one device, or from one network within 30 minutes of each other. Check these students before voting opens.</p></div>
+            </div>
+            <?php if ($flagged): ?>
+                <?php $badEmailCount = count(array_filter($flagged, fn (array $r): bool => (bool) $r['bad_email'])); ?>
+                <form method="POST" action="admin_voters.php" class="form-grid" data-loading>
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="suspend_flagged">
+                    <?= alert_box('error', '<strong>' . count($flagged) . ' active account' . (count($flagged) === 1 ? '' : 's') . ' flagged:</strong> '
+                        . (int) (($flaggedWhy['device'] ?? 0) + ($flaggedWhy['device + email'] ?? 0)) . ' share a phone with another account, '
+                        . (int) (($flaggedWhy['email'] ?? 0) + ($flaggedWhy['device + email'] ?? 0)) . ' use an email outside ' . e(ALLOWED_EMAIL_DOMAINS ? allowed_domains_text() : 'the allowed list') . '.') ?>
+                    <div class="field">
+                        <label for="flag_reason">Reason (saved in the audit log)</label>
+                        <input id="flag_reason" name="reason" required minlength="5" maxlength="200" value="Registered on a shared phone or with a non-allowed email address">
+                    </div>
+                    <?php if ($badEmailCount): ?>
+                        <button type="submit" name="scope" value="email" class="btn btn-danger"
+                                data-confirm="Suspend <?= $badEmailCount ?> accounts?|Only accounts with an email outside <?= e(allowed_domains_text()) ?>. You can reverse them together with Unsuspend all bulk-suspended."><?= icon('ban') ?>Suspend <?= $badEmailCount ?> with non-allowed emails only</button>
+                    <?php endif; ?>
+                    <button type="submit" name="scope" value="all" class="btn btn-ghost"
+                            data-confirm="Suspend all <?= count($flagged) ?> flagged accounts?|This includes accounts that only share a phone. You can reverse them together with Unsuspend all bulk-suspended."><?= icon('ban') ?>Suspend all <?= count($flagged) ?> flagged accounts</button>
                 </form>
-            </div>
-
-            <?php
-                //VOTING SCHEDURE
-                // Fetch current settings
-                $stmt = $pdo->query("SELECT * FROM settings WHERE id = 1");
-                $settings = $stmt->fetch();
-
-                $is_active = $settings['election_status'];
-                $start_time = $settings['election_start_time'];
-                $now = date('Y-m-d H:i:s');
-
-                // This variable tells us if the "Green Light" is actually on
-                // Requires ONLY the Time
-                $voting_is_live = ($now >= $settings['election_start_time']);
-                ?>
-
-                <div class="card" style="border-top: 4px solid <?php echo $voting_is_live ? '#27ae60' : '#e74c3c'; ?>;">
-                    <h2>Election Voting Master Control</h2>
-                    <form method="POST" action="update_election.php">
-                        <label style="font-size:12px; font-weight:bold;">1. Set Starting Date/Time:</label>
-                        <input type="datetime-local" name="start_time" 
-                            value="<?php echo $start_time ? date('Y-m-d\TH:i', strtotime($start_time)) : ''; ?>" required>
-                        
-                        <div style="margin: 15px 0; padding: 10px; background: #f9f9f9; border-radius: 8px;">
-                            <p>2. Manual Status: <strong><?php echo $is_active ? 'ENABLED' : 'DISABLED'; ?></strong></p>
-                            <button name="toggle_status" value="<?php echo $is_active ? '0' : '1'; ?>" 
-                                    class="btn" style="background: <?php echo $is_active ? '#e67e22' : '#27ae60'; ?>; color:white; width:100%;">
-                                <?php echo $is_active ? 'Click to Enable' : 'Click to Disable'; ?>
-                            </button>
+            <?php endif; ?>
+            <?php if ($bulkSuspended): ?>
+                <form method="POST" action="admin_voters.php" class="form-grid" data-loading style="margin-top:14px">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="unsuspend_bulk">
+                    <?= alert_box('info', '<strong>' . count($bulkSuspended) . ' bulk-suspended account' . (count($bulkSuspended) === 1 ? '' : 's') . ' can be reversed in one click.</strong> Accounts you unsuspended or suspended one by one are not included.') ?>
+                    <div class="field">
+                        <label for="unsuspend_reason">Reason (saved in the audit log)</label>
+                        <input id="unsuspend_reason" name="reason" required minlength="5" maxlength="200" value="Bulk suspension reversed">
+                    </div>
+                    <button type="submit" class="btn btn-primary"
+                            data-confirm="Unsuspend all <?= count($bulkSuspended) ?> bulk-suspended accounts?|They will be able to log in and vote again."><?= icon('check') ?>Unsuspend all <?= count($bulkSuspended) ?> bulk-suspended accounts</button>
+                </form>
+            <?php endif; ?>
+            <?php if (!$suspiciousRegs): ?>
+                <div class="empty"><?= icon('shield') ?><p>No suspicious registration patterns found.</p></div>
+            <?php else: ?>
+                <div class="reg-groups">
+                <?php foreach ($suspiciousRegs as $g):
+                    $first = reset($g['voters']);
+                    $last = end($g['voters']); ?>
+                    <div class="reg-group">
+                        <div class="reg-group-head">
+                            <?php if ($g['type'] === 'device'): ?>
+                                <span class="badge badge--red">Same device</span>
+                            <?php else: ?>
+                                <span class="badge badge--amber">Same network<?= $g['same_browser'] ? ' + browser' : '' ?></span>
+                            <?php endif; ?>
+                            <strong><?= count($g['voters']) ?> accounts</strong>
+                            <span class="muted"><?= e(fmt_dt($first['created_at'], 'j M, g:i A')) ?><?= $first !== $last ? ' – ' . e(fmt_dt($last['created_at'], 'g:i A')) : '' ?></span>
+                            <span class="mono muted"><?= e((string) $first['reg_ip']) ?></span>
                         </div>
-                        
-                        <button type="submit" name="save_settings" class="btn btn-blue" style="width:100%;">Save Control Settings</button>
-                    </form>
-                    
-                    <p style="text-align:center; margin-top:15px;">
-                        System Status: <?php echo $voting_is_live ? '<b style="color:green;">● LIVE / ACCEPTING VOTES</b>' : '<b style="color:red;">● LOCKED</b>'; ?>
-                    </p>
+                        <ul class="reg-group-list">
+                            <?php foreach ($g['voters'] as $v): ?>
+                                <li>
+                                    <a href="admin_voters.php?q=<?= urlencode($v['matric_no']) ?>"><strong><?= e($v['full_name']) ?></strong></a>
+                                    <span class="mono"><?= e($v['matric_no']) ?></span>
+                                    <span class="muted"><?= e(mask_email($v['email'])) ?> · <?= e(fmt_dt($v['created_at'], 'g:i A')) ?></span>
+                                    <?= $v['has_voted'] ? '<span class="badge badge--green">Voted</span>' : '' ?>
+                                </li>
+                            <?php endforeach; ?>
+                        </ul>
+                    </div>
+                <?php endforeach; ?>
                 </div>
-
-            <div class="card">
-                <h2>System Management</h2>
-                <a href="import_students.php" class="btn btn-blue" style="width:90%; margin-bottom:10px;">Import Student List (CSV)</a>
-                <a href="reset_votes.php" onclick="return confirm('WARNING: This will wipe all current votes. Proceed?')" class="btn" style="background:var(--danger); color:white; width:90%;">Reset Election Data</a>
-                <hr style="margin:20px 0; border:0; border-top:1px solid #eee;">
-                <h2>Add Editor Account</h2>
-                <form method="POST" action="process_admin.php">
-                    <input name="username" placeholder="Username" required>
-                    <input type="password" name="password" placeholder="Password" required>
-                    <button type="submit" class="btn btn-logout" style="width:100%;">Create Account</button>
-                </form>
-            </div>
+                <p class="hint">Friends registering together on hostel Wi-Fi or the same mobile network is common and innocent. Ask the students to confirm in person with their ID cards. If a registration is fake, use <a href="admin_approvals.php">Disputes &amp; Approvals → Release registration</a> before voting opens.</p>
             <?php endif; ?>
+        </section>
+    </div>
 
-            <?php if($_SESSION['arole'] == 'super'): ?>
-            <div class="card">
-                <h2>Result Visibility</h2>
-                <form method="POST" action="toggle_results.php">
-                    <?php $isVisible = $settings['show_results'] ?? 0; ?>
-                    <p>Status: <strong><?php echo ($isVisible ? '<span style="color:green;">PUBLIC</span>' : '<span style="color:red;">HIDDEN</span>'); ?></strong></p> 
-                    <button name="toggle" class="btn" style="background:<?php echo $isVisible ? '#e67e22' : '#27ae60'; ?>; color:white; width:100%;">
-                        <?php echo $isVisible ? 'Hide Results from Voters' : 'Release Results to Voters'; ?>
-                    </button>
-                </form>
+    <div class="stack">
+        <section class="panel" data-reveal="right">
+            <div class="panel-head"><h2><?= icon('shield') ?>Integrity Checks</h2></div>
+            <div class="check-list">
+                <div class="check-item <?= $chain['ok'] ? 'is-ok' : 'is-bad' ?>"><?= icon($chain['ok'] ? 'check' : 'alert') ?><div><strong>Audit chain</strong><span><?= e($chain['message']) ?></span></div></div>
+                <div class="check-item <?= $recon['ok'] ? 'is-ok' : 'is-bad' ?>"><?= icon($recon['ok'] ? 'check' : 'alert') ?><div><strong>Vote reconciliation</strong>
+                    <span><?= $recon['ok'] ? e("{$recon['receipts']} receipts = {$recon['complete_sets']} complete ballots. Snapshot {$recon['snapshot']}.") : e(implode(' ', $recon['issues'])) ?></span></div></div>
+                <div class="check-item <?= $pendingApprovals ? 'is-warn' : 'is-ok' ?>"><?= icon($pendingApprovals ? 'clock' : 'check') ?><div><strong>Pending confirmations</strong><span><?= $pendingApprovals ? $pendingApprovals . ' older request(s) still waiting. <a href="admin_approvals.php">Confirm or reject</a>' : 'Nothing waiting.' ?></span></div></div>
             </div>
+        </section>
+
+        <section class="panel" data-reveal="right">
+            <div class="panel-head"><h2><?= icon('calendar') ?>Election Timeline</h2><a class="btn btn-ghost btn-sm" href="admin_settings.php">Manage</a></div>
+            <dl class="kv">
+                <dt>Phase</dt><dd><?= admin_state_pill() ?></dd>
+                <dt>Registration</dt><dd><?= e(fmt_dt($s['reg_start'])) ?> → <?= e(fmt_dt($s['reg_end'])) ?></dd>
+                <dt>Voting</dt><dd><?= e(fmt_dt($s['voting_start'])) ?> → <?= e(fmt_dt($s['voting_end'])) ?></dd>
+                <dt>Counts</dt><dd><?= $s['counts_visible'] ? '<span class="badge badge--green">Visible</span>' : '<span class="badge">Hidden</span>' ?></dd>
+                <dt>Certified</dt><dd><?= $s['certified_at'] ? '<span class="badge badge--green">' . e(fmt_dt($s['certified_at'])) . '</span>' : '<span class="badge">Not yet</span>' ?></dd>
+            </dl>
+        </section>
+
+        <section class="panel" data-reveal="right">
+            <div class="panel-head"><h2><?= icon('file') ?>Recent Activity</h2><a class="btn btn-ghost btn-sm" href="admin_audit.php">Audit log</a></div>
+            <?php if (!$recent): ?>
+                <div class="empty"><p>No activity yet.</p></div>
+            <?php else: ?>
+                <ul class="activity">
+                    <?php foreach ($recent as $a): ?>
+                        <li><strong><?= e(str_replace('_', ' ', $a['action'])) ?></strong><span><?= e($a['actor']) ?> · <?= e(fmt_dt(substr($a['created_at'], 0, 19), 'j M, g:i A')) ?></span></li>
+                    <?php endforeach; ?>
+                </ul>
             <?php endif; ?>
-
-            <div class="card">
-                <h2>Reporting & Printing</h2>
-                <button onclick="window.print()" class="btn btn-blue" style="width:100%; margin-bottom:10px;">Print Analysis (Screen)</button>
-                <a href="print_winnings.php" target="_blank" class="btn" style="background:#34495e; color:white; width:90%; display:block; text-decoration:none;">Print Official Winnings</a>
-            </div>
-        </div>
+        </section>
     </div>
 </div>
-
-
-</body>
-</html>
+<?php admin_end(); ?>

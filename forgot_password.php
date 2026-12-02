@@ -1,81 +1,68 @@
 <?php
-require 'db_connect.php';
-$msg = "";
+require __DIR__ . '/includes/bootstrap.php';
 
-if (isset($_POST['send_otp'])) {
-    $email = $_POST['email'];
-    
-    // 1. Check if the email exists in the users table
-    $stmt = $pdo->prepare("SELECT * FROM users WHERE email = ?");
-    $stmt->execute([$email]);
-    $user = $stmt->fetch();
-    
-    if ($user) {
-        // 2. Generate a random 6-digit number
-        $otp = rand(100000, 999999);
-        
-        // 3. Set expiration time (15 minutes from now)
-        $expires = date("Y-m-d H:i:s", strtotime("+10 minutes"));
+$msg = '';
+$email = '';
 
-        // 4. Save/Update OTP in the password_resets table
-        // We use REPLACE so it overwrites any old OTP requests for this email
-        $stmt = $pdo->prepare("REPLACE INTO password_resets (email, otp_code, expires_at) VALUES (?, ?, ?)");
-        $stmt->execute([$email, $otp, $expires]);
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $email = normalize_email(post('email'));
 
-        // --- EMAIL LOGIC ---
-        // On Localhost, we show it in an alert because computers don't send real emails easily.
-        // On HarmonWeb, you would use the mail() function.
-        
-        echo "<script>
-            alert('VESA RECOVERY: Your OTP code is $otp. It expires in 10 minutes.');
-            window.location.href='verify_otp.php?email=$email';
-        </script>";
-        
-        /* UNCOMMENT THIS PART ON HARMONWEB:
-        $subject = "VESA Password Recovery";
-        $message = "Your 6-digit OTP code is: " . $otp;
-        $headers = "From: noreply@yourdomain.com";
-        mail($email, $subject, $message, $headers);
-        */
-
+    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        $msg = 'Enter a valid email address.';
     } else {
-        $msg = "<b style='color:red;'>Error: This email is not registered with VESA.</b>";
+        $stmt = db()->prepare('SELECT full_name, matric_no, is_suspended FROM voters WHERE email = ?');
+        $stmt->execute([$email]);
+        $voter = $stmt->fetch();
+
+        if ($blocked = otp_send_blocked($email, $voter['matric_no'] ?? null)) {
+            $msg = $blocked;
+        } else {
+            unset($_SESSION['reset_ok']);
+            audit($voter ? 'voter:' . $voter['matric_no'] : 'email:' . mask_email($email), 'password_reset_requested');
+            if ($voter && (int) $voter['is_suspended'] === 1) {
+                $msg = ACCOUNT_SUSPENDED_ERROR;
+            } elseif ($voter) {
+                if (!otp_start('reset', $email, $voter['full_name'], [], $voter['matric_no'])) {
+                    $msg = 'We could not send the email right now. Please try again in a moment.';
+                }
+            } else {
+                // Same response for unknown emails so nobody can find out who is registered.
+                security_event('otp_send', 'email:' . $email);
+                $_SESSION['otp']['reset'] = ['id' => 0, 'email' => $email, 'name' => '', 'matric' => null, 'sent' => time()];
+            }
+            if ($msg === '') {
+                redirect('reset_password.php');
+            }
+        }
     }
 }
+
+page_start('Password Recovery', ['active' => 'login']);
 ?>
+<div class="auth-shell" data-reveal="zoom">
+    <?php auth_hero('Account recovery', 'Locked out? We have you.', 'Reset your password securely with a one-time code sent only to your registered email.'); ?>
 
-<!DOCTYPE html>
-<html>
-<head>
-    <link rel="stylesheet" href="style.css">
-    <title>Forgot Password - VESA</title>
+    <section class="auth-panel">
+        <div class="auth-panel-head" data-intro>
+            <span class="eyebrow eyebrow--dark"><?= icon('key') ?>Password help</span>
+            <h2>Password Recovery</h2>
+            <p>Enter your registered email to receive a 6-digit OTP code.</p>
+        </div>
 
-    <style>
-        .container{
-            margin: 10% auto 50px;  
-            width: 85%;
-        }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <h2 style="text-align:center;">Password Recovery</h2>
-        <p style="text-align:center;">Enter your registered email to receive a 6-digit OTP code <br> <b style="text-align: center;">The OTP will be displayed on your screen</b></p>
-        
-        <p style="text-align:center;"><?php echo $msg; ?></p>
-        
-        <form method="POST">
-            <input type="email" name="email" placeholder="Enter Registered Email" required>
-            <button name="send_otp">Generate OTP</button>
+        <?= $msg ? alert_box('error', e($msg)) : '' ?>
+
+        <form method="POST" class="form-grid" data-loading>
+            <?= csrf_field() ?>
+            <div class="field" data-intro>
+                <label for="email">Registered Email</label>
+                <div class="field-wrap"><span class="field-icon"><?= icon('mail') ?></span>
+                    <input id="email" type="email" name="email" placeholder="Enter Registered Email" value="<?= e($email) ?>" required maxlength="150" autocomplete="email"></div>
+            </div>
+            <button type="submit" class="btn btn-primary btn-lg btn-block" data-intro><?= icon('mail') ?>Send Reset Code</button>
         </form>
-        
-        <center>
-            <br>
-            ← <a href="index.php">Back to Login</a>
-        </center>
-    </div>
-    <!-- <footer>
-        <?php include 'footer.php' ?>
-    </footer> -->
-</body>
-</html>
+
+        <p class="hint" data-intro>Lost access to your registered email? The system cannot change it for you. Contact the electoral committee, who will verify your identity in person.</p>
+        <p class="auth-links" data-intro><a href="index.php"><?= icon('arrow-left') ?> Back to Login</a></p>
+    </section>
+</div>
+<?php page_end(); ?>

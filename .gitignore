@@ -1,0 +1,12 @@
+.env
+vesa_vote.env
+storage/testing.env
+storage/mail/*
+storage/logs/*
+storage/exports/*
+storage/results_cache.json
+!storage/**/.gitkeep
+uploads/*
+!uploads/.htaccess
+!uploads/.gitkeep
+tests/output/*

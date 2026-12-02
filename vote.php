@@ -1,397 +1,176 @@
 <?php
-session_start();
-require 'db_connect.php';
-date_default_timezone_set('Africa/Lagos');
+require __DIR__ . '/includes/bootstrap.php';
 
+$voter = require_voter();
+device_hash();
 
-$settings = $pdo->query("SELECT * FROM settings WHERE id = 1")->fetch();
-$now = date('Y-m-d H:i:s');
-$start_time = $settings['election_start_time'];
+$s = state();
 
-// Remove the 'election_status' part to make it 100% automatic
-$can_view_ballot = ($now >= $start_time);
-
-if (!$can_view_ballot) {
-    echo "<div style='text-align:center; padding:100px; font-family:sans-serif;'>
-            <h1 style='color:#2c3e50;'>Election Not Started</h1>
-            <p style='font-size:1.2rem; color:#7f8c8d;'>Candidates will appear here once the election is officially opened by the Admin.</p>";
-    
-        // echo "<p style='color:red;'>Debug Info: Status is " . $settings['election_status'] . " | Server Time: " . date('H:i:s') . "</p>";
-    if ($start_time) {
-        echo "<p>Scheduled to start: <b>" . date('M d, Y - h:i A', strtotime($start_time)) . "</b></p>";
-        
-        // --- AUTO-REFRESH SCRIPT ADDED BELOW ---
-        echo "
-        <script>
-            setInterval(function() {
-                let now = new Date().getTime();
-                // We format the PHP start_time so JavaScript understands it perfectly
-                let startTime = new Date('" . date('Y-m-d\TH:i:s', strtotime($start_time)) . "').getTime();
-                
-                if (now >= startTime) {
-                    location.reload(); // Refreshes the page to show candidates
-                }
-            }, 1000);
-        </script>";
-    }
-    
-    echo "<br><a href='index.php' style='color:#3498db;'>← Back to Login</a></div>";
-    exit; // This stops the candidates from loading!
+function logout_button(string $label = 'Logout Account', string $class = 'btn btn-ghost btn-lg'): string
+{
+    return '<form method="POST" action="logout.php" class="inline-form">' . csrf_field()
+        . '<button type="submit" class="' . $class . '">' . icon('logout') . e($label) . '</button></form>';
 }
 
-
-/* --- 1. SECURITY & ACCESS CONTROL --- */
-if (!isset($_SESSION['user_id'])) {
-    header("Location: index.php");
+/* --- Read-only view for voters who have already voted --- */
+if (voter_has_voted((int) $voter['id'])) {
+    $stmt = db()->prepare('SELECT voted_at FROM vote_receipts WHERE voter_id = ? AND election_id = ?');
+    $stmt->execute([$voter['id'], election_id()]);
+    $votedAt = $stmt->fetchColumn();
+    page_start('My Ballot', ['active' => 'ballot']);
+    ?>
+    <section class="state-screen" data-reveal="zoom">
+        <div class="state-icon"><?= icon('shield') ?></div>
+        <span class="badge badge--green"><?= icon('check') ?>Ballot recorded</span>
+        <h1>You have voted, <?= e($voter['full_name']) ?></h1>
+        <p>Your vote was recorded on <strong><?= e(fmt_dt((string) $votedAt)) ?></strong>. Multiple voting is strictly prohibited by VESA policy, so this page is read-only.</p>
+        <div class="state-actions"><?= logout_button('Logout') ?></div>
+    </section>
+    <?php if (counts_visible_to($voter)): ?>
+        <header class="page-hero" data-reveal="up"><h2>Live vote counts</h2></header>
+        <?php render_results(voting_state() === 'open'); ?>
+    <?php endif; ?>
+    <?php
+    page_end();
     exit;
 }
 
-/* --- 2. CONFIGURATION: POSITION HIERARCHY --- */
-// Updated to your specific order
-$hierarchy = "'President', 'Vice President', 'Secretary General', 'Assistant Secretary General', 'Financial Secretary', 'Treasurer', 'Director of Welfare', 'Director of Socials (DOS)', 'Director of Games (DOG)', 'Public Relation Officer (PRO)'";
-
-/* --- 3. DATA FETCHING --- */
-// Fetch candidates sorted by the defined hierarchy, then by name
-$stmt = $pdo->query("SELECT * FROM candidates ORDER BY FIELD(position, $hierarchy), name ASC");
-$results = $stmt->fetchAll(PDO::FETCH_ASSOC);
-
-$grouped = [];
-foreach ($results as $row) {
-    $grouped[$row['position']][] = $row;
+/* --- Not open: status screens --- */
+if (!voting_open()) {
+    page_start('Ballot', ['active' => 'ballot']);
+    $vs = voting_state();
+    if ($vs === 'paused') {
+        ?>
+        <section class="state-screen" data-reveal="zoom">
+            <div class="state-icon state-icon--warn"><?= icon('pause') ?></div>
+            <h1>Voting is paused</h1>
+            <p>The electoral committee has temporarily paused voting. Your account is safe and you have not voted yet. Please check back shortly.</p>
+            <div class="state-actions"><a class="btn btn-primary btn-lg" href="vote.php"><?= icon('refresh') ?>Check again</a><?= logout_button() ?></div>
+        </section>
+        <?php
+    } elseif ($vs === 'ended') {
+        ?>
+        <section class="state-screen" data-reveal="zoom">
+            <div class="state-icon state-icon--info"><?= icon('lock') ?></div>
+            <h1>Voting has ended</h1>
+            <p>The voting period has closed. Thank you for being part of the VESA election process.</p>
+            <div class="state-actions">
+                <?php if (counts_visible_to($voter)): ?><a class="btn btn-gold btn-lg" href="view_results.php"><?= icon('award') ?>View Results</a><?php endif; ?>
+                <?= logout_button() ?>
+            </div>
+        </section>
+        <?php
+    } else {
+        ?>
+        <section class="state-screen" data-reveal="zoom">
+            <div class="state-icon state-icon--info"><?= icon('clock') ?></div>
+            <h1>Election Not Started</h1>
+            <p>Welcome, <strong><?= e($voter['full_name']) ?></strong>. Candidates will appear here once the election is officially opened.</p>
+            <?php if ($s['voting_start']): ?>
+                <?= countdown($s['voting_start'], 'reload', true) ?>
+                <p class="hint">Scheduled to start: <strong><?= e(fmt_dt($s['voting_start'])) ?></strong>. This page opens the ballot automatically.</p>
+            <?php endif; ?>
+            <div class="state-actions"><?= logout_button() ?></div>
+        </section>
+        <?php
+    }
+    page_end();
+    exit;
 }
 
-// Fetch total votes per position for percentage calculation
-$posTotalsStmt = $pdo->query("SELECT position, SUM(vote_count) as total FROM candidates GROUP BY position");
-$posTotals = $posTotalsStmt->fetchAll(PDO::FETCH_KEY_PAIR);
+/* --- The ballot: one position per step (all positions shown at once without JavaScript) --- */
+$structure = ballot_structure();
+$draft = isset($_SESSION['ballot_preview']) ? ballot_form_values($_SESSION['ballot_preview']) : [];
+$total = count($structure);
 
-// Fetch leaders for the sidebar display
-$leaders = $pdo->query("SELECT name, vote_count, position FROM candidates WHERE vote_count > 0 ORDER BY vote_count DESC LIMIT 15")->fetchAll();
+page_start('Official Ballot', ['active' => 'ballot', 'body' => 'ballot-page']);
 ?>
+<div class="ballot-shell" data-reveal="up">
+    <div class="ballot-heading">
+        <div>
+            <span class="eyebrow eyebrow--dark"><?= icon('lock') ?>Secret ballot</span>
+            <h1>VESA Official Ballot</h1>
+            <p>Choose your leaders and vote wisely.</p>
+        </div>
+        <?php if ($s['voting_end']): ?>
+            <div class="ballot-closes"><small>Voting closes in</small><?= countdown($s['voting_end'], 'reload', true) ?></div>
+        <?php endif; ?>
+    </div>
 
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>VESA Official Ballot</title>
-    <link rel="icon" type="image/png" href="favion.jpg">
-    
-    <style>
-        /* --- ROOT & BASE STYLES --- */
-        body { 
-            background: #f0f2f5; 
-            font-family: 'Segoe UI', 'Roboto', Helvetica, Arial, sans-serif; 
-            margin: 0; 
-            padding: 20px; 
-            display: flex; 
-            flex-direction: row; 
-            justify-content: center; 
-            gap: 40px; 
-        }
+    <div class="voter-bar">
+        <div class="voter-bar-item">
+            <span class="voter-bar-icon"><?= icon('user') ?></span>
+            <div><strong>Student: <?= e($voter['matric_no']) ?></strong><span><?= e($voter['full_name']) ?></span></div>
+        </div>
+        <span class="voter-bar-divider" aria-hidden="true"></span>
+        <div class="voter-bar-item">
+            <span class="voter-bar-icon voter-bar-icon--plain"><?= icon('graduation') ?></span>
+            <div><strong>Programme:</strong><span><?= e($voter['department']) ?></span></div>
+        </div>
+    </div>
 
-        /* --- MAIN CONTENT AREA --- */
-        .ballot-container { 
-            flex: 3; 
-            max-width: 850px; 
-            background: #ffffff; 
-            padding: 40px; 
-            border-radius: 15px; 
-            box-shadow: 0 4px 20px rgba(0,0,0,0.08); 
-        }
+    <?php if (!$structure): ?>
+        <div class="empty"><?= icon('users') ?><p>The electoral committee has not published the candidate list yet. Please check back shortly.</p></div>
+    <?php else: ?>
+    <form method="POST" action="preview_vote.php" id="ballot" data-ballot>
+        <?= csrf_field() ?>
 
-        .ballot-header { 
-            text-align: center; 
-            margin-bottom: 30px; 
-        }
-        .ballot-header h1 { 
-            color: #2c3e50; 
-            margin: 0; 
-            font-size: 2.5rem; 
-        }
-        .ballot-header p { 
-            color: #e74c3c; 
-            font-weight: bold; 
-            font-size: 1.2rem; 
-            margin: 10px auto 5px; 
-        }
+        <div class="step-meter">
+            <span>Position <b data-step-num>1</b> of <?= $total ?></span>
+            <span><b data-ballot-count>0</b> of <?= $total ?> chosen</span>
+        </div>
+        <div class="progress"><span data-ballot-progress></span></div>
 
-        /* --- CANDIDATE GRID SYSTEM --- */
-        .pos-header { 
-            background: #f8f9fa; 
-            color: #2c3e50;
-            padding: 15px; 
-            border-radius: 8px;
-            margin: 40px 0 20px 0; 
-            font-weight: bolder; 
-            border-left: 6px solid #27ae60; 
-            text-transform: uppercase; 
-            font-size: 1.3rem;
-        }
+        <?php $n = 0; foreach ($structure as $pid => $entry): $n++;
+            $yesNo = is_unopposed($entry) && UNOPPOSED_MODE === 'yes_no'; ?>
+            <section class="vote-step" id="pos-<?= $pid ?>" data-position="<?= $pid ?>" data-short="<?= e(position_short($entry['position']['name'])) ?>">
+                <h2 class="vote-title">Vote for <?= e($entry['position']['name']) ?></h2>
+                <p class="vote-hint">
+                    <?= $yesNo ? 'Only one candidate is contesting. Choose Yes or No.' : (is_unopposed($entry) ? 'Only one candidate is contesting. Tap the candidate to confirm.' : 'Tap the candidate you want to vote for.') ?>
+                </p>
 
-        .grid { 
-            display: grid; 
-            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); 
-            gap: 25px; 
-        }
-
-        .card { 
-            background: #ffffff; 
-            border: 2px solid #eeeeee; 
-            padding: 25px; 
-            border-radius: 15px; 
-            text-align: center; 
-            cursor: pointer; 
-            position: relative; 
-            transition: all 0.3s ease; 
-        }
-
-        /* Fixed the hover style so text remains visible */
-        .card:hover { 
-            border-color: #27ae60; 
-            transform: translateY(-5px); 
-            background: #f9fdfa; 
-        }
-
-        .card.selected { 
-            border-color: #27ae60; 
-            background: #f0fff4; 
-            box-shadow: 0 5px 15px rgba(39, 174, 96, 0.2); 
-        }
-
-        .tick { 
-            position: absolute; 
-            top: 15px; 
-            right: 15px; 
-            width: 30px; 
-            height: 30px; 
-            background: #27ae60; 
-            color: #fff; 
-            border-radius: 50%; 
-            display: none; 
-            align-items: center; 
-            justify-content: center; 
-            font-weight: bold; 
-            z-index: 2;
-        }
-        .card.selected .tick { 
-            display: flex; 
-        }
-
-        .cand-img { 
-            width: 120px; 
-            height: 120px; 
-            border-radius: 50%; 
-            object-fit: cover; 
-            margin-bottom: 15px; 
-            border: 3px solid #fff; 
-            box-shadow: 0 3px 10px rgba(0,0,0,0.1); 
-            background: #f9f9f9; 
-        }
-
-        .cand-name { 
-            font-weight: bold; 
-            color: #2c3e50; 
-            font-size: 1.2rem; 
-            display: block; 
-        }
-
-        .cand-dept { 
-            color: #7f8c8d; 
-            font-size: 0.9rem; 
-            margin-top: 5px; 
-            font-style: italic; 
-        }
-
-        /* --- SIDEBAR & RESULTS --- */
-        .out-sidebar { 
-            flex: 1; 
-            max-width: 320px; 
-        }
-
-        .sidebar { 
-            background: #2c3e50; 
-            color: #ffffff; 
-            padding: 25px; 
-            border-radius: 15px; 
-            position: sticky;
-            top: 20px; 
-        }
-
-        .sidebar h3 { 
-            color: #ffd700; 
-            border-bottom: 1px solid #3e4f5f; 
-            padding-bottom: 10px; 
-            margin-top: 0; 
-        }
-        
-        .leader-item { 
-            margin-bottom: 20px; 
-        }
-
-        .leader-info { 
-            display: flex;
-            justify-content: space-between; 
-            align-items: baseline; 
-        }
-
-        .leader-item small { 
-            color: #bdc3c7; 
-            display: block; 
-            margin-top: 2px; 
-        }
-        
-        .progress-bg { 
-            width: 100%; 
-            background: #1a252f; 
-            height: 10px; 
-            border-radius: 10px; 
-            margin-top: 8px; 
-            overflow: hidden; 
-        }
-
-        .progress-bar { 
-            background: #27ae60; 
-            height: 100%; 
-            transition: width 0.6s ease; 
-        }
-
-        .logout-btn { 
-            background: #e74c3c; 
-            margin-bottom: 20px; 
-            border-radius: 8px; 
-            padding: 15px; 
-            text-align: center; 
-            transition: background 0.3s; 
-        }
-
-        .logout-btn a { 
-            text-decoration: none; 
-            color: #ffffff; 
-            font-weight: bold; 
-            display: block; 
-        }
-
-        .logout-btn:hover { 
-            background: #c0392b; 
-        }
-
-        .submit-btn { 
-            width: 100%; 
-            padding: 20px; 
-            background: #27ae60; 
-            color: #fff; 
-            border: none; 
-            border-radius: 12px; 
-            font-size: 22px; 
-            font-weight: bold; 
-            cursor: pointer; 
-            margin-top: 50px; 
-            transition: 0.3s; 
-        }
-
-        .submit-btn:hover { 
-            background: #219150; 
-            box-shadow: 0 4px 15px rgba(39,174,96,0.3); 
-        }
-
-        /* --- RESPONSIVE --- */
-        @media (max-width: 992px) {
-            body { flex-direction: column; padding: 15px; }
-            .out-sidebar { max-width: 100%; width: 100%; order: 2;}
-            .ballot-container { width: 100%; order: 1; padding: 20px; }
-            .sidebar { position: relative; top: 0; }
-        }
-    </style>
-</head>
-<body>
-
-    <main class="ballot-container">
-        <header class="ballot-header">
-            <h1>VESA OFFICIAL BALLOT</h1>
-            <p>Choose your leaders and Vote wisely</p>
-            <small style="color: #95a5a6;">Secret Balloting (Anonymity)</small>
-        </header>
-
-        <form action="preview_vote.php" method="POST">
-            <?php foreach ($grouped as $position => $candidates): ?>
-                
-                <section class="position-group">
-                    <div class="pos-header"><?php echo htmlspecialchars($position); ?></div>
-                    
-                    <div class="grid">
-                        <?php foreach ($candidates as $c): ?>
-                            <div class="card" onclick="toggleVote(this, '<?php echo addslashes($position); ?>')">
-                                <div class="tick">✓</div>
-                                
-                                <img src="<?php echo htmlspecialchars($c['image_path']); ?>" 
-                                     class="cand-img" 
-                                     alt="Candidate Photo"
-                                     onerror="this.src='default-avatar.png'">
-                                
-                                <span class="cand-name"><?php echo htmlspecialchars($c['name']); ?></span>
-                                <span class="cand-dept"><?php echo htmlspecialchars($c['department']); ?></span>
-                                
-                                <input type="checkbox" name="votes[]" value="<?php echo $c['id']; ?>" 
-                                       data-group="<?php echo htmlspecialchars($position); ?>" style="display:none;">
-                            </div>
+                <?php if ($yesNo): $c = $entry['candidates'][0]; ?>
+                    <div class="cand-grid cand-grid--single">
+                        <div class="cand cand--static">
+                            <span class="cand-body">
+                                <?= candidate_avatar($c) ?>
+                                <span class="cand-text"><span class="cand-name"><?= e($c['name']) ?></span><span class="cand-dept"><?= e($c['department']) ?></span></span>
+                            </span>
+                        </div>
+                    </div>
+                    <div class="yn-choice">
+                        <label class="yn-pill yn-pill--yes">
+                            <input type="radio" name="vote[<?= $pid ?>]" value="yes" <?= ($draft[$pid] ?? '') === 'yes' ? 'checked' : '' ?>>
+                            <span><i class="radio-dot" aria-hidden="true"></i>Yes</span>
+                        </label>
+                        <label class="yn-pill yn-pill--no">
+                            <input type="radio" name="vote[<?= $pid ?>]" value="no" <?= ($draft[$pid] ?? '') === 'no' ? 'checked' : '' ?>>
+                            <span><i class="radio-dot" aria-hidden="true"></i>No</span>
+                        </label>
+                    </div>
+                <?php else: ?>
+                    <div class="cand-grid <?= count($entry['candidates']) === 1 ? 'cand-grid--single' : '' ?>">
+                        <?php foreach ($entry['candidates'] as $c): ?>
+                            <label class="cand">
+                                <input type="radio" name="vote[<?= $pid ?>]" value="<?= (int) $c['id'] ?>" <?= ($draft[$pid] ?? '') === (string) $c['id'] ? 'checked' : '' ?>>
+                                <span class="cand-body">
+                                    <?= candidate_avatar($c) ?>
+                                    <span class="cand-text"><span class="cand-name"><?= e($c['name']) ?></span><span class="cand-dept"><?= e($c['department']) ?></span></span>
+                                    <span class="cand-radio"><i class="radio-dot" aria-hidden="true"></i><span class="when-off">Vote</span><span class="when-on">Voted</span></span>
+                                </span>
+                            </label>
                         <?php endforeach; ?>
                     </div>
-                </section>
+                <?php endif; ?>
+            </section>
+        <?php endforeach; ?>
 
-            <?php endforeach; ?>
-            
-            <button type="submit" class="submit-btn">Review & Preview Vote</button>
-        </form>
-    </main>
-
-    <aside class="out-sidebar">
-        <div class="logout-btn">
-            <a href="logout.php">Logout Account</a>
+        <div class="wizard-nav">
+            <button type="button" class="btn btn-soft btn-lg" data-prev><?= icon('arrow-left') ?>Back</button>
+            <button type="button" class="btn btn-primary btn-lg" data-next><span data-next-label>Next</span><?= icon('arrow-right') ?></button>
+            <button type="submit" class="btn btn-primary btn-lg" data-review data-loading><span>Next: Confirm Vote</span><?= icon('arrow-right') ?></button>
         </div>
-        
-        <div class="sidebar">
-            <h3>Live Standings (%)</h3>
-            
-            <?php if(empty($leaders)): ?>
-                <p style="font-size: 0.9rem; color: #bdc3c7;">Awaiting first votes...</p>
-            <?php else: ?>
-                <?php foreach ($leaders as $l): 
-                    $totalForPos = $posTotals[$l['position']] ?? 1;
-                    $pct = ($l['vote_count'] / $totalForPos) * 100;
-                ?>
-                <div class="leader-item">
-                    <div class="leader-info">
-                        <strong style="color:#ffd700;"><?php echo htmlspecialchars($l['name']); ?></strong>
-                        <span style="color: #27ae60; font-weight: bold;"><?php echo number_format($pct, 1); ?>%</span>
-                    </div>
-                    <small><?php echo htmlspecialchars($l['position']); ?></small>
-                    <div class="progress-bg">
-                        <div class="progress-bar" style="width: <?php echo $pct; ?>%;"></div>
-                    </div>
-                </div>
-                <?php endforeach; ?>
-            <?php endif; ?>
-        </div>
-    </aside>
-
-    <script>
-    function toggleVote(card, pos) {
-        let checkbox = card.querySelector('input');
-        let wasChecked = checkbox.checked;
-
-        // Reset all selections in the same position group
-        document.querySelectorAll(`input[data-group="${pos}"]`).forEach(input => {
-            input.checked = false;
-            input.parentElement.classList.remove('selected');
-        });
-
-        // Select the clicked card if it wasn't already selected
-        if (!wasChecked) {
-            checkbox.checked = true;
-            card.classList.add('selected');
-        }
-    }
-    </script>
-
-</body>
-</html>
+    </form>
+    <?php endif; ?>
+</div>
+<?php page_end(); ?>

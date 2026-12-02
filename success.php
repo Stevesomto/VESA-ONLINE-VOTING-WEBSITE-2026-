@@ -1,66 +1,25 @@
 <?php
-session_start();
-require 'db_connect.php';
+require __DIR__ . '/includes/bootstrap.php';
 
-// Security: If they aren't logged in, redirect to login
-if (!isset($_SESSION['user_id'])) {
-    header("Location: index.php");
-    exit;
+$voter = require_voter();
+$votedAt = $_SESSION['just_voted'] ?? null;
+unset($_SESSION['just_voted']);
+if (!$votedAt || !voter_has_voted((int) $voter['id'])) {
+    redirect('vote.php');
 }
+
+page_start('Vote Confirmed', ['active' => 'ballot']);
 ?>
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Vote Confirmed | VESA</title>
-    <style>
-        body { 
-            background: #f0f2f5; 
-            font-family: 'Segoe UI', Arial, sans-serif; 
-            display: flex; 
-            justify-content: center; 
-            align-items: center; 
-            min-height: 100vh; 
-            margin: 0; 
-            padding: 20px;
-        }
-        .success-card { 
-            background: white; 
-            padding: 40px; 
-            border-radius: 20px; 
-            box-shadow: 0 10px 30px rgba(0,0,0,0.1); 
-            text-align: center; 
-            max-width: 500px; 
-            width: 100%;
-        }
-        .checkmark { font-size: 80px; color: #27ae60; margin-bottom: 20px; }
-        h1 { color: #2c3e50; margin-bottom: 15px; font-size: 2rem; }
-        p { color: #7f8c8d; font-size: 1.1rem; line-height: 1.6; margin-bottom: 30px; }
-
-        .btn-logout { 
-            display: inline-block; 
-            padding: 15px 45px; 
-            background: #e74c3c; 
-            color: white; 
-            text-decoration: none; 
-            border-radius: 10px; 
-            font-weight: bold; 
-            transition: 0.3s;
-            font-size: 1rem;
-        }
-        .btn-logout:hover { background: #c0392b; transform: scale(1.05); }
-    </style>
-</head>
-<body>
-
-    <div class="success-card">
-        <div class="checkmark">✔</div>
-        <h1>Vote Submitted!</h1>
-        <p>You have casted your vote and exercised your franchise. Your vote has been collated. Thank you for participating in the VESA Election process! You can now logout.</p>
-        
-        <a href="logout.php" class="btn-logout">Logout & Close</a>
+<section class="state-screen" data-reveal="zoom">
+    <div class="confetti" data-confetti></div>
+    <svg class="success-check" viewBox="0 0 110 110" aria-hidden="true"><circle cx="55" cy="55" r="50"/><path d="m34 57 14 14 28-30"/></svg>
+    <span class="badge badge--green" data-intro><?= icon('shield') ?>Ballot sealed</span>
+    <h1 data-intro>Vote Submitted!</h1>
+    <p data-intro>Thank you, <strong><?= e($voter['full_name']) ?></strong>. You have cast your vote and exercised your franchise. Your vote has been collated. Thank you for participating in the VESA Election process!</p>
+    <p class="hint" data-intro>Recorded at <?= e(fmt_dt($votedAt)) ?>. Log in again at any time to see that your vote was counted.</p>
+    <div class="state-actions" data-intro>
+        <?php if (counts_visible_to($voter)): ?><a href="view_results.php" class="btn btn-gold btn-lg"><?= icon('chart') ?>Watch Live Counts</a><?php endif; ?>
+        <form method="POST" action="logout.php" class="inline-form"><?= csrf_field() ?><button type="submit" class="btn btn-primary btn-lg"><?= icon('logout') ?>Logout &amp; Close</button></form>
     </div>
-
-</body>
-</html>
+</section>
+<?php page_end(); ?>

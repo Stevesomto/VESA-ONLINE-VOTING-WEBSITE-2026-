@@ -1,52 +1,43 @@
 <?php
-session_start();
-require 'db_connect.php';
+require __DIR__ . '/includes/bootstrap.php';
 
-$settings = $pdo->query("SELECT show_results FROM settings WHERE id=1")->fetch();
+$voter = current_voter();
+page_start('Election Results', ['active' => 'results']);
 
-if (!$settings['show_results']) {
-    die("<h1 style='text-align:center; margin-top:50px;'>Results are not yet available. Check back later!</h1>");
+if (!counts_visible_to($voter)) {
+    $s = state();
+    ?>
+    <section class="state-screen" data-reveal="zoom">
+        <div class="state-icon state-icon--info"><?= icon('chart') ?></div>
+        <h1>Results are not yet available</h1>
+        <p>The election results are not yet ready. Please check back later!
+            <?= COUNTS_VISIBILITY === 'after_vote' ? 'Live counts are shown only to voters who have already voted.' : 'Counts appear here when the electoral committee turns them on.' ?></p>
+        <?php if (voting_state() === 'open' && $s['voting_end']): ?>
+            <p class="hint">Voting closes in</p>
+            <?= countdown($s['voting_end'], '', true) ?>
+        <?php endif; ?>
+        <div class="state-actions"><a class="btn btn-ghost btn-lg" href="index.php"><?= icon('arrow-left') ?>Back to Home</a></div>
+    </section>
+    <?php
+    page_end();
+    exit;
 }
 
-$hierarchy = "'President', 'Vice President', 'Secretary General', 'Assistant Secretary General', 'Financial Secretary', 'Treasurer', 'Director of Welfare', 'Director of Sports/Games', 'Public Relation Officer (PRO)'";
-
-/* --- 2. FETCH DATA IN HIERARCHY ORDER --- */
-// This query sorts by position first (President down), then by highest votes within each position
-$query = "SELECT * FROM candidates 
-          ORDER BY FIELD(position, $hierarchy), vote_count DESC";
-$candidates = $pdo->query($query)->fetchAll();
-
+$s = state();
+$live = voting_state() === 'open' || voting_state() === 'paused';
 ?>
-<!DOCTYPE html>
-<html>
-<head>
-    <title>Election Results</title>
-    <style>
-        body { 
-            font-family: sans-serif; 
-            background: #f4f7f6; 
-            padding: 20px; 
-        }
+<header class="page-hero" data-reveal="up">
+    <span class="eyebrow eyebrow--dark" data-intro><?= icon('award') ?><?= $live ? 'Live vote counts' : ($s['certified_at'] ? 'Certified final results' : 'Final count (awaiting certification)') ?></span>
+    <h1 data-intro>VESA Election Results</h1>
+    <p data-intro><?= e(ELECTION_TITLE) ?> · <?= e(ORG_NAME) ?>, <?= e(UNIVERSITY) ?></p>
+    <?php if ($live): ?>
+        <p data-intro><span class="status-pill status-pill--live"><i></i>Live · refreshes every <?= COUNTS_SNAPSHOT_SECONDS ?> seconds</span></p>
+    <?php elseif ($s['certified_at']): ?>
+        <p class="hint" data-intro>Certified on <?= e(fmt_dt($s['certified_at'])) ?> by two officials. Export SHA-256: <code class="hash"><?= e($s['certified_sha256']) ?></code></p>
+    <?php endif; ?>
+</header>
 
-        .result-card { 
-            background: white; 
-            padding: 20px; 
-            margin-bottom: 10px; 
-            border-radius: 8px; 
-            box-shadow: 0 2px 5px rgba(0,0,0,0.1); 
-            display: flex;
-            justify-content: space-between; 
-        }
-    </style>
-</head>
-<body>
-    <h1 style="text-align:center;">VESA Election Results</h1>
-    <?php foreach ($candidates as $c): ?>
-        <div class="result-card">
-            <span><strong><?php echo $c['name']; ?></strong> (<?php echo $c['position']; ?>)</span>
-            <span style="color: #27ae60; font-weight: bold;"><?php echo $c['vote_count']; ?> Votes</span>
-        </div>
-    <?php endforeach; ?>
-    <div style="text-align:center;">  ← <a href="index.php">Back to Home</a></div>
-</body>
-</html>
+<?php render_results($live, $live ? 'Leading' : 'Elected'); ?>
+
+<div class="text-center" data-reveal="up"><a class="btn btn-ghost" href="<?= $voter ? 'vote.php' : 'index.php' ?>"><?= icon('arrow-left') ?>Back</a></div>
+<?php page_end(); ?>
